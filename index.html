@@ -191,6 +191,8 @@ const DEFAULT_TIMES={website:"",email:"08:00",notes:"12:00",instagram:"20:00",fa
 const EMPTY={version:1,updated:"",items:[],pieces:[],contributors:[],cadence:{hoursMin:4,hoursMax:6,pieceEveryWeeks:2,pieceAnchor:"",emailDay:2,socialDays:[0,2,4,6],noteDays:[0,2,4,6],hours:{website:1,email:1,notes:0.15,instagram:0.35,facebook:0.15}}};
 const LS_EMAIL="wuib.signinEmail";
 const OWNER_EMAIL="adam@wakingupinboone.com";
+async function isInvited(email){if(email===OWNER_EMAIL)return true;try{return (await db.collection("invites").doc(email).get()).exists}catch(x){return false}}
+const NOT_INVITED="That email is not on the planner's invite list. Ask Adam to add you.";
 const FIREBASE_CONFIG={apiKey:"AIzaSyBP5KZF4qLqxI7rsee-qpujGdgLWYtEE8c",authDomain:"wuib-planner.firebaseapp.com",projectId:"wuib-planner",storageBucket:"wuib-planner.firebasestorage.app",messagingSenderId:"603274772052",appId:"1:603274772052:web:fba98c3a5a3b7b932777c1"};
 const COLS=["items","pieces","contributors"];
 
@@ -270,8 +272,9 @@ function listen(){
     if(d.exists){S.cadence=d.data();normalize();synced.cadence=JSON.stringify(S.cadence)}
     loaded.cadence=true;remoteRender();
   },err=>{}));
-  unsubs.push(db.collection("members").onSnapshot(snap=>{members=snap.docs.map(d=>Object.assign({email:d.id},d.data()));const m=members.find(x=>x.email===me.email);role=me.email===OWNER_EMAIL?"owner":(m?m.role:role);remoteRender()},err=>{}));
+  unsubs.push(db.collection("members").onSnapshot(snap=>{members=snap.docs.map(d=>Object.assign({email:d.id},d.data()));const m=members.find(x=>x.email===me.email);role=me.email===OWNER_EMAIL?"owner":(m?m.role:role);remoteRender();if(role==="owner")syncInvites()},err=>{}));
 }
+async function syncInvites(){try{const want=new Set(members.map(x=>x.email).concat([OWNER_EMAIL]));const snap=await db.collection("invites").get();const have=new Set(snap.docs.map(d=>d.id));for(const e of want)if(!have.has(e))await db.collection("invites").doc(e).set({added:new Date().toISOString()});for(const e of have)if(!want.has(e))await db.collection("invites").doc(e).delete()}catch(x){}}
 async function enter(user){
   me={email:(user.email||"").toLowerCase(),uid:user.uid};
   if(!user.emailVerified){authState="verify";authMsg=me.email;document.body.classList.add("out");render();return}
@@ -315,14 +318,16 @@ document.addEventListener("submit",async e=>{
   if(e.target.id==="loginForm"){e.preventDefault();const email=$("#lEmail").value.trim().toLowerCase();store(LS_EMAIL,email);
     try{authMsg="";await auth.signInWithEmailAndPassword(email,$("#lPass").value)}catch(x){authMsg=authErr(x);render()}}
   if(e.target.id==="createForm"){e.preventDefault();const email=$("#lEmail").value.trim().toLowerCase();store(LS_EMAIL,email);
+    if(!(await isInvited(email))){authMsg=NOT_INVITED;render();return}
     try{authMsg="";const c=await auth.createUserWithEmailAndPassword(email,$("#lPass").value);await c.user.sendEmailVerification({url:location.origin+location.pathname})}catch(x){authMsg=authErr(x);render()}}
   if(e.target.id==="resetForm"){e.preventDefault();const email=$("#lEmail").value.trim().toLowerCase();store(LS_EMAIL,email);
+    if(!(await isInvited(email))){authMsg=NOT_INVITED;render();return}
     try{await auth.sendPasswordResetEmail(email,{url:location.origin+location.pathname});authState="resetSent";authMsg=email}catch(x){authMsg=authErr(x)}
     render()}
   if(e.target.id==="confirmForm"){e.preventDefault();const email=$("#lEmail").value.trim().toLowerCase();
     try{await auth.signInWithEmailLink(email,location.href);history.replaceState(null,"",location.pathname)}catch(x){authState="out";authMsg="That link did not work. Ask for a new one below.";history.replaceState(null,"",location.pathname);render()}}
   if(e.target.id==="memberForm"){e.preventDefault();const email=$("#mEmail").value.trim().toLowerCase();if(!email)return;
-    try{await db.collection("members").doc(email).set({role:$("#mRole").value,name:$("#mName").value.trim(),added:new Date().toISOString(),addedBy:me.email});toast("Added "+email)}catch(x){toast("Could not add: "+x.code)}}
+    try{await db.collection("members").doc(email).set({role:$("#mRole").value,name:$("#mName").value.trim(),added:new Date().toISOString(),addedBy:me.email});await db.collection("invites").doc(email).set({added:new Date().toISOString()});toast("Added "+email)}catch(x){toast("Could not add: "+x.code)}}
 });
 
 /* ---------- derived data ---------- */
@@ -683,7 +688,7 @@ document.addEventListener("click",e=>{
   if(t.id==="toCreate"){e.preventDefault();authState="create";authMsg="";render();return}
   if(t.id==="checkVerify"){const u=auth.currentUser;if(!u)return;u.reload().then(()=>u.getIdToken(true)).then(()=>{if(auth.currentUser.emailVerified)enter(auth.currentUser);else toast("Not confirmed yet. Open the link in the email first.")});return}
   if(t.id==="resendVerify"){const u=auth.currentUser;if(u)u.sendEmailVerification({url:location.origin+location.pathname}).then(()=>toast("Sent")).catch(x=>toast(authErr(x)));return}
-  if(d.rmmember){if(t.dataset.sure){db.collection("members").doc(d.rmmember).delete().then(()=>toast("Removed")).catch(x=>toast("Could not remove: "+x.code))}else{t.dataset.sure=1;t.textContent="Yes, remove"}return}
+  if(d.rmmember){if(t.dataset.sure){db.collection("members").doc(d.rmmember).delete().then(()=>db.collection("invites").doc(d.rmmember).delete()).then(()=>toast("Removed")).catch(x=>toast("Could not remove: "+x.code))}else{t.dataset.sure=1;t.textContent="Yes, remove"}return}
   if(t.id==="exportBtn"){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(S,null,1)],{type:"application/json"}));a.download="wuib-planner-"+today()+".json";a.click();return}
 });
 document.addEventListener("change",e=>{
