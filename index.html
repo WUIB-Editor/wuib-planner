@@ -8,6 +8,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=EB+Garamond:wght@400;500&family=Source+Serif+4:wght@600&family=Libre+Franklin:wght@600;700&family=Libre+Caslon+Text&family=Courier+Prime&display=swap" rel="stylesheet">
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <style>
 :root{--ink:#1C1C1A;--soft:#666;--rule:#DDDDDD;--green:#2E5B4C;--red:#B3261E;--bg:#FFFFFF;--tint:#F6F5F1}
 *{box-sizing:border-box;min-width:0}
@@ -143,6 +146,9 @@ input.f:focus,select.f:focus,textarea.f:focus{outline:0;border-color:var(--green
 .set:last-of-type{border-bottom:1px solid var(--rule)}
 .empty{font-family:"Courier Prime",monospace;font-size:14px;color:var(--soft);padding:8px 0}
 .note{font-family:"Courier Prime",monospace;font-size:14px;color:var(--soft);line-height:1.6}
+.login{max-width:420px;margin:0 auto;text-align:center}
+.login form{text-align:left;margin-top:32px}
+body.out nav{display:none}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--ink);color:#fff;font-family:"Libre Franklin",sans-serif;font-size:14px;padding:10px 16px;display:none;z-index:30}
 </style>
 </head>
@@ -177,7 +183,10 @@ const VIDEO_STATUS=["requested","shot","edited","delivered"];
 const DOW=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
 const DEFAULT_TIMES={website:"",email:"08:00",notes:"12:00",instagram:"20:00",facebook:"21:00"};
 const EMPTY={version:1,updated:"",items:[],pieces:[],contributors:[],cadence:{hoursMin:4,hoursMax:6,pieceEveryWeeks:2,pieceAnchor:"",emailDay:2,socialDays:[0,2,4,6],noteDays:[0,2,4,6],hours:{website:1,email:1,notes:0.15,instagram:0.35,facebook:0.15}}};
-const LS_DATA="wuib.data",LS_CFG="wuib.cfg",LS_DIRTY="wuib.dirty";
+const LS_EMAIL="wuib.signinEmail";
+const OWNER_EMAIL="adam@wakingupinboone.com";
+const FIREBASE_CONFIG={apiKey:"AIzaSyBP5KZF4qLqxI7rsee-qpujGdgLWYtEE8c",authDomain:"wuib-planner.firebaseapp.com",projectId:"wuib-planner",storageBucket:"wuib-planner.firebasestorage.app",messagingSenderId:"603274772052",appId:"1:603274772052:web:fba98c3a5a3b7b932777c1"};
+const COLS=["items","pieces","contributors"];
 
 /* ---------- helpers ---------- */
 const $=s=>document.querySelector(s);
@@ -198,10 +207,10 @@ const round1=n=>Math.round(n*10)/10;
 function toast(msg){const t=$("#toast");t.textContent=msg;t.style.display="block";clearTimeout(toast.t);toast.t=setTimeout(()=>t.style.display="none",2600)}
 
 /* ---------- state ---------- */
-let S=load(LS_DATA)||clone(EMPTY);
-normalize();
-let CFG=load(LS_CFG)||{token:"",owner:"WUIB-Editor",repo:"wuib-planner-data",path:"data.json"};
-let SHA=null,syncState="local",saveTimer=null,saving=false;
+let S=clone(EMPTY);
+let me=null,role="",members=[],authState="loading",authMsg="",loaded={};
+const synced={items:{},pieces:{},contributors:{},cadence:""};
+let saveTimer=null,deferredRender=false,dirty=false;
 const ui={schedView:window.innerWidth<700?"list":"month",schedMonth:today().slice(0,7),schedWeek:monday(today()),chFilter:"all",pView:"list",pStage:"all",pType:"all",pQuery:"",pSort:"title",pDir:1};
 
 function load(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}}
@@ -214,55 +223,89 @@ function normalize(){
   S.items.forEach(i=>{i.channels=i.channels||[];i.status=i.status||"planned";i.kind=i.kind||"publish"});
   S.pieces.forEach(p=>{p.photos=p.photos||[];p.stage=p.stage||"idea"});
 }
-function changed(){
-  S.updated=new Date().toISOString();
-  store(LS_DATA,S);store(LS_DIRTY,true);
-  scheduleSave();
-}
 
-/* ---------- GitHub sync ---------- */
-function b64enc(str){const bytes=new TextEncoder().encode(str);let bin="";for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x8000));return btoa(bin)}
-function b64dec(b64){const bin=atob(b64.replace(/\s/g,""));const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);return new TextDecoder().decode(bytes)}
-function apiUrl(){return"https://api.github.com/repos/"+encodeURIComponent(CFG.owner)+"/"+encodeURIComponent(CFG.repo)+"/contents/"+CFG.path.split("/").map(encodeURIComponent).join("/")}
-function headers(){return{"Authorization":"Bearer "+CFG.token,"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"}}
-function setSync(st,msg){syncState=st;const n=$("#syncNote");n.textContent=msg;n.classList.toggle("err",st==="error")}
-
-async function pull(){
-  if(!CFG.token){setSync("local","Not connected");return}
-  setSync("busy","Loading…");
+/* ---------- Firebase ---------- */
+firebase.initializeApp(FIREBASE_CONFIG);
+const auth=firebase.auth(),db=firebase.firestore();
+db.enablePersistence({synchronizeTabs:true}).catch(()=>{});
+const strip=o=>JSON.parse(JSON.stringify(o));
+function setSync(st,msg){const n=$("#syncNote");if(n){n.textContent=msg;n.classList.toggle("err",st==="error")}}
+function changed(){dirty=true;setSync("busy","Saving…");clearTimeout(saveTimer);saveTimer=setTimeout(flush,500)}
+async function flush(){
   try{
-    const r=await fetch(apiUrl()+"?ref=main&t="+Date.now(),{headers:headers(),cache:"no-store"});
-    if(r.status===404){SHA=null;setSync("ok","Connected");if(load(LS_DIRTY)||S.items.length||S.pieces.length)scheduleSave(0);return}
-    if(!r.ok)throw new Error(r.status===401?"The key was refused":"GitHub answered "+r.status);
-    const j=await r.json();SHA=j.sha;
-    const remote=JSON.parse(b64dec(j.content));
-    if(load(LS_DIRTY)&&(S.updated||"")>(remote.updated||"")){scheduleSave(0)}
-    else{S=remote;normalize();store(LS_DATA,S);store(LS_DIRTY,false);setSync("ok","Saved")}
-    render();
-  }catch(e){setSync("error","Not saved: "+e.message)}
-}
-function scheduleSave(ms){
-  if(!CFG.token){setSync("local","Saved on this device only");return}
-  setSync("busy","Saving…");
-  clearTimeout(saveTimer);saveTimer=setTimeout(push,ms==null?1500:ms);
-}
-async function push(retry){
-  if(saving){scheduleSave(800);return}
-  saving=true;
-  try{
-    const body={message:"Planner update "+new Date().toISOString(),content:b64enc(JSON.stringify(S,null,1)),branch:"main"};
-    if(SHA)body.sha=SHA;
-    const r=await fetch(apiUrl(),{method:"PUT",headers:Object.assign({"Content-Type":"application/json"},headers()),body:JSON.stringify(body)});
-    if((r.status===409||r.status===422)&&!retry){
-      const g=await fetch(apiUrl()+"?ref=main&t="+Date.now(),{headers:headers(),cache:"no-store"});
-      SHA=g.ok?(await g.json()).sha:null;saving=false;return push(true);
+    const batch=db.batch();let n=0;
+    for(const c of COLS){
+      const seen=new Set();
+      for(const o of S[c]){seen.add(o.id);const js=JSON.stringify(o);if(synced[c][o.id]!==js){batch.set(db.collection(c).doc(o.id),strip(o));synced[c][o.id]=js;n++}}
+      for(const id of Object.keys(synced[c]))if(!seen.has(id)){batch.delete(db.collection(c).doc(id));delete synced[c][id];n++}
     }
-    if(!r.ok)throw new Error(r.status===401?"the key was refused":r.status===403?"the key cannot write to this repository":"GitHub answered "+r.status);
-    SHA=(await r.json()).content.sha;store(LS_DIRTY,false);setSync("ok","Saved");
-  }catch(e){setSync("error","Not saved: "+e.message)}
-  saving=false;
+    const cj=JSON.stringify(S.cadence);
+    if(cj!==synced.cadence){batch.set(db.collection("meta").doc("cadence"),strip(S.cadence));synced.cadence=cj;n++}
+    dirty=false;
+    if(n)await batch.commit();
+    setSync("ok","Saved");
+  }catch(e){setSync("error","Not saved: "+(e.code==="permission-denied"?"no permission":e.message))}
 }
-window.addEventListener("focus",()=>{if(CFG.token&&!load(LS_DIRTY)&&syncState!=="busy")pull()});
+function typingInView(){const a=document.activeElement;return a&&$("#view").contains(a)&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)}
+function remoteRender(){if(authState!=="in")return;if(typingInView()){deferredRender=true;return}render()}
+document.addEventListener("focusout",()=>{if(deferredRender){deferredRender=false;setTimeout(()=>{if(!typingInView())render()},50)}});
+let unsubs=[];
+function listen(){
+  unsubs.forEach(u=>u());unsubs=[];
+  COLS.forEach(c=>{
+    unsubs.push(db.collection(c).onSnapshot(snap=>{
+      if(snap.metadata.hasPendingWrites||dirty)return;
+      S[c]=snap.docs.map(d=>d.data());synced[c]={};S[c].forEach(o=>synced[c][o.id]=JSON.stringify(o));
+      normalize();S[c].forEach(o=>synced[c][o.id]=JSON.stringify(o));loaded[c]=true;remoteRender();
+    },err=>setSync("error","Not loaded: "+err.code)));
+  });
+  unsubs.push(db.collection("meta").doc("cadence").onSnapshot(d=>{
+    if(d.metadata.hasPendingWrites||dirty)return;
+    if(d.exists){S.cadence=d.data();normalize();synced.cadence=JSON.stringify(S.cadence)}
+    loaded.cadence=true;remoteRender();
+  },err=>{}));
+  unsubs.push(db.collection("members").onSnapshot(snap=>{members=snap.docs.map(d=>Object.assign({email:d.id},d.data()));const m=members.find(x=>x.email===me.email);role=me.email===OWNER_EMAIL?"owner":(m?m.role:role);remoteRender()},err=>{}));
+}
+async function enter(user){
+  me={email:(user.email||"").toLowerCase(),uid:user.uid};
+  try{
+    if(me.email!==OWNER_EMAIL){
+      const d=await db.collection("members").doc(me.email).get();
+      if(!d.exists)throw{code:"permission-denied"};
+      role=d.data().role||"editor";
+    }else role="owner";
+    authState="in";document.body.classList.remove("out");setSync("ok","Saved");listen();render();
+  }catch(e){
+    authState="denied";authMsg=me.email;document.body.classList.add("out");render();
+  }
+}
+auth.onAuthStateChanged(user=>{
+  if(user&&user.email){enter(user)}
+  else{me=null;authState="out";unsubs.forEach(u=>u());unsubs=[];document.body.classList.add("out");render()}
+});
+if(auth.isSignInWithEmailLink(location.href)){
+  const email=load(LS_EMAIL);
+  if(email){auth.signInWithEmailLink(email,location.href).then(()=>{localStorage.removeItem(LS_EMAIL);history.replaceState(null,"",location.pathname)}).catch(e=>{authMsg="That sign-in link has expired or was already used. Ask for a new one below.";history.replaceState(null,"",location.pathname);render()})}
+  else{authState="confirm"}
+}
+
+function vLogin(){
+  if(authState==="loading")return'<div class="login"><p class="note">Loading…</p></div>';
+  if(authState==="denied")return pageTitle("Not on the list")+'<div class="login"><p>'+esc(authMsg)+' is not one of the people who can use this planner. Ask Adam to add you, then sign in again.</p><div class="actions" style="justify-content:center"><button class="btn ghost" id="signOut">Sign out</button></div></div>';
+  if(authState==="confirm")return pageTitle("Confirm Your Email")+'<div class="login"><p class="note">You opened the sign-in link on a different device or browser. Type your email to finish signing in.</p><form id="confirmForm"><div class="fld"><label for="lEmail">Email</label><input class="f" id="lEmail" type="email" required autocomplete="email"></div><button class="btn" style="width:100%">Sign in</button></form></div>';
+  if(authState==="sent")return pageTitle("Check Your Email")+'<div class="login"><p>We sent a sign-in link to '+esc(authMsg)+'. Open it on this device to sign in.</p><p class="note">The link works once. If it doesn\'t arrive in a few minutes, check your spam folder.</p><div class="actions" style="justify-content:center"><button class="btn ghost" id="again">Use a different email</button></div></div>';
+  return pageTitle("Waking Up in Boone","Planner")+'<div class="login"><p class="note">Sign in with your email. You\'ll get a link that signs you in, with no password to remember.</p>'+(authMsg?'<p class="red small">'+esc(authMsg)+'</p>':'')+
+    '<form id="loginForm"><div class="fld"><label for="lEmail">Email</label><input class="f" id="lEmail" type="email" required autocomplete="email" value="'+esc(load(LS_EMAIL)||"")+'"></div><button class="btn" style="width:100%">Send me a sign-in link</button></form></div>';
+}
+document.addEventListener("submit",async e=>{
+  if(e.target.id==="loginForm"){e.preventDefault();const email=$("#lEmail").value.trim().toLowerCase();
+    try{await auth.sendSignInLinkToEmail(email,{url:location.origin+location.pathname,handleCodeInApp:true});store(LS_EMAIL,email);authState="sent";authMsg=email}catch(x){authMsg="Could not send the link: "+(x.message||x.code)}
+    render()}
+  if(e.target.id==="confirmForm"){e.preventDefault();const email=$("#lEmail").value.trim().toLowerCase();
+    try{await auth.signInWithEmailLink(email,location.href);history.replaceState(null,"",location.pathname)}catch(x){authState="out";authMsg="That link did not work. Ask for a new one below.";history.replaceState(null,"",location.pathname);render()}}
+  if(e.target.id==="memberForm"){e.preventDefault();const email=$("#mEmail").value.trim().toLowerCase();if(!email)return;
+    try{await db.collection("members").doc(email).set({role:$("#mRole").value,name:$("#mName").value.trim(),added:new Date().toISOString(),addedBy:me.email});toast("Added "+email)}catch(x){toast("Could not add: "+x.code)}}
+});
 
 /* ---------- derived data ---------- */
 const contributor=id=>S.contributors.find(c=>c.id===id);
@@ -510,19 +553,24 @@ function vContributors(){
 
 function vSettings(){
   let h=pageTitle("Settings");
-  h+='<div class="record"><h2 class="sec">Saving to GitHub</h2>'+
-    '<p class="note" style="margin-top:0">Your planner saves to a file in your private repository. Each device needs the key once. The key stays in this browser and is sent only to GitHub.</p>'+
-    '<div class="fld"><label for="sToken">GitHub key</label><input class="f" id="sToken" type="password" autocomplete="off" value="'+esc(CFG.token)+'" placeholder="github_pat_…"></div>'+
-    '<div class="grid2"><div class="fld"><label for="sOwner">Account</label><input class="f" id="sOwner" value="'+esc(CFG.owner)+'"></div><div class="fld"><label for="sRepo">Repository</label><input class="f" id="sRepo" value="'+esc(CFG.repo)+'"></div></div>'+
-    '<div class="actions"><button class="btn" id="saveCfg">Connect</button>'+(CFG.token?'<button class="btn ghost" id="forget">Remove the key from this device</button>':'')+'</div>'+
-    '<p class="mono small '+(syncState==="error"?"red":"green")+'" style="margin-top:16px">Status: '+esc($("#syncNote").textContent)+'</p>'+
-    '<section><h2 class="sec">Backup</h2><p class="note" style="margin-top:0">GitHub keeps every earlier version of your data file. You can also download a copy here.</p><div class="actions"><button class="btn ghost" id="exportBtn">Download a copy</button><label class="btn ghost" style="cursor:pointer">Restore from a copy<input type="file" id="importFile" accept="application/json" style="display:none"></label></div></section></div>';
+  h+='<div class="record"><h2 class="sec">Your Account</h2><div class="between"><span>Signed in as '+esc(me.email)+' <span class="chip">'+esc(role)+'</span></span><button class="btn ghost sm" id="signOut">Sign out</button></div>';
+  if(role==="owner"){
+    h+='<section><h2 class="sec">People</h2><p class="note" style="margin-top:0">Anyone on this list can sign in at '+esc(location.host)+' with their email and see and edit everything. Owners can also add and remove people.</p><div class="rows">'+
+      '<div class="between"><span>'+esc(OWNER_EMAIL)+'</span><span class="chip">owner</span></div>'+
+      members.filter(m=>m.email!==OWNER_EMAIL).sort((a,b)=>a.email.localeCompare(b.email)).map(m=>'<div class="between"><span>'+esc(m.name?m.name+" · ":"")+esc(m.email)+'</span><span><span class="chip">'+esc(m.role||"editor")+'</span> <button class="link danger" data-rmmember="'+esc(m.email)+'">Remove</button></span></div>').join("")+'</div>'+
+      '<form id="memberForm" style="margin-top:24px"><div class="grid2"><div class="fld"><label for="mName">Name</label><input class="f" id="mName"></div><div class="fld"><label for="mEmail">Email</label><input class="f" id="mEmail" type="email" required></div></div>'+
+      '<div class="fld"><label for="mRole">Can</label><select class="f" id="mRole"><option value="editor">See and edit everything</option><option value="owner">See and edit everything, and add or remove people</option></select></div><button class="btn">Add this person</button></form>'+
+      '<p class="note">After you add someone, send them the address '+esc(location.host)+' and tell them to sign in with the email you entered.</p></section>';
+  }
+  h+='<section><h2 class="sec">Backup</h2><p class="note" style="margin-top:0">Download a copy of everything in the planner.</p><div class="actions"><button class="btn ghost" id="exportBtn">Download a copy</button>'+
+    (role==="owner"?'<label class="btn ghost" style="cursor:pointer">Restore from a copy<input type="file" id="importFile" accept="application/json" style="display:none"></label>':'')+'</div>'+
+    (role==="owner"?'<p class="note">Restoring replaces everything in the planner with the copy, for everyone.</p>':'')+'</section></div>';
   return h;
 }
-
 /* ---------- router ---------- */
 function route(){const h=location.hash.replace(/^#/,"")||"overview";const[name,arg]=h.split("/");return{name,arg}}
 function render(){
+  if(authState!=="in"){$("#view").innerHTML=vLogin();return}
   const r=route(),y=window.scrollY,same=render.last===location.hash;
   document.querySelectorAll("#nav a").forEach(a=>{const n=a.getAttribute("href").slice(1);a.toggleAttribute("aria-current",n===r.name||(r.name==="piece"&&n==="pieces"));if(a.hasAttribute("aria-current"))a.setAttribute("aria-current","page")});
   const V={overview:vOverview,schedule:vSchedule,pieces:vPieces,piece:()=>vPiece(r.arg),cadence:vCadence,contributors:vContributors,settings:vSettings};
@@ -584,7 +632,7 @@ function contribForm(c,after){
 /* ---------- events ---------- */
 let typing=null;
 document.addEventListener("click",e=>{
-  const t=e.target.closest("button,a");if(!t)return;
+  const t=e.target.closest("button,a");if(!t)return;if(authState!=="in"&&!["signOut","again"].includes(t.id))return;
   const d=t.dataset,r=route();
   if(d.cycle){const i=S.items.find(x=>x.id===d.cycle);i.status=ITEM_STATUS[(ITEM_STATUS.indexOf(i.status)+1)%4];changed();render();return}
   if(d.item){itemForm(S.items.find(x=>x.id===d.item));return}
@@ -611,8 +659,9 @@ document.addEventListener("click",e=>{
     if(t.id==="rmVideo"){if(t.dataset.sure){p.video=null;changed();render()}else{t.dataset.sure=1;t.textContent="Yes, remove it"}return}
     if(t.id==="delPiece"){if(t.dataset.sure){S.pieces=S.pieces.filter(x=>x!==p);S.items.forEach(i=>{if(i.pieceId===p.id){i.title=i.title||p.title;i.pieceId=""}});changed();location.hash="#pieces"}else{t.dataset.sure=1;t.textContent="Yes, delete this piece"}return}
   }
-  if(t.id==="saveCfg"){CFG.token=$("#sToken").value.trim();CFG.owner=$("#sOwner").value.trim()||"WUIB-Editor";CFG.repo=$("#sRepo").value.trim()||"wuib-planner-data";store(LS_CFG,CFG);SHA=null;pull().then(render);return}
-  if(t.id==="forget"){CFG.token="";store(LS_CFG,CFG);setSync("local","Not connected");render();return}
+  if(t.id==="signOut"){auth.signOut();return}
+  if(t.id==="again"){authState="out";authMsg="";render();return}
+  if(d.rmmember){if(t.dataset.sure){db.collection("members").doc(d.rmmember).delete().then(()=>toast("Removed")).catch(x=>toast("Could not remove: "+x.code))}else{t.dataset.sure=1;t.textContent="Yes, remove"}return}
   if(t.id==="exportBtn"){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(S,null,1)],{type:"application/json"}));a.download="wuib-planner-"+today()+".json";a.click();return}
 });
 document.addEventListener("change",e=>{
@@ -620,7 +669,7 @@ document.addEventListener("change",e=>{
   if(t.id==="chFilter"){ui.chFilter=t.value;render();return}
   if(t.id==="pStage"){ui.pStage=t.value;render();return}
   if(t.id==="pType"){ui.pType=t.value;render();return}
-  if(t.id==="importFile"&&t.files[0]){const fr=new FileReader();fr.onload=()=>{try{const d=JSON.parse(fr.result);if(!d.items||!d.pieces)throw 0;S=d;normalize();changed();render();toast("Restored")}catch(x){toast("That file is not a planner copy")}};fr.readAsText(t.files[0]);return}
+  if(t.id==="importFile"&&t.files[0]){const fr=new FileReader();fr.onload=()=>{try{const d=JSON.parse(fr.result);if(!d.items||!d.pieces)throw 0;S=Object.assign(clone(EMPTY),d);normalize();changed();render();toast("Restored")}catch(x){toast("That file is not a planner copy")}};fr.readAsText(t.files[0]);return}
   if(t.dataset.cf){const k=t.dataset.cf;S.cadence[k]=t.type==="number"||k==="emailDay"?num(t.value):t.value;changed();render();return}
   if(t.dataset.hf){S.cadence.hours[t.dataset.hf]=num(t.value);changed();render();return}
   if(t.dataset.sday!=null){const k=+t.dataset.sday,a=S.cadence.socialDays;if(t.checked&&!a.includes(k))a.push(k);if(!t.checked)S.cadence.socialDays=a.filter(x=>x!==k);S.cadence.noteDays=S.cadence.socialDays.slice();changed();render();return}
@@ -642,8 +691,8 @@ document.addEventListener("input",e=>{
 });
 
 /* ---------- start ---------- */
+document.body.classList.add("out");
 render();
-if(CFG.token)pull();else setSync("local",S.items.length?"Saved on this device only":"Not connected");
 })();
 </script>
 </body>
