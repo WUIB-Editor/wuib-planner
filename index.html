@@ -34,6 +34,8 @@ nav a{text-decoration:none;padding:10px 0;border-bottom:2px solid transparent}
 nav a[aria-current=page]{border-bottom-color:var(--ink)}
 .sync{font-family:"Courier Prime",monospace;font-size:13px;color:var(--soft);text-decoration:none}
 .sync.err{color:var(--red)}
+.linkrow{display:flex;justify-content:space-between;gap:12px;margin-top:16px;font-family:"Libre Franklin",sans-serif;font-size:14px}
+.linkrow a{color:var(--soft)}
 
 /* type */
 main{padding:64px 0 96px}
@@ -164,7 +166,8 @@ body.out nav{display:none}
       <a href="#pieces">Pieces</a>
       <a href="#cadence">Cadence</a>
       <a href="#contributors">Contributors</a>
-      <a href="#settings" id="syncNote" class="sync">Settings</a>
+      <a href="#settings">Settings</a>
+      <span id="syncNote" class="sync" role="status"></span>
     </nav>
   </div>
 </header>
@@ -270,6 +273,7 @@ function listen(){
 }
 async function enter(user){
   me={email:(user.email||"").toLowerCase(),uid:user.uid};
+  if(!user.emailVerified){authState="verify";authMsg=me.email;document.body.classList.add("out");render();return}
   try{
     if(me.email!==OWNER_EMAIL){
       const d=await db.collection("members").doc(me.email).get();
@@ -294,14 +298,25 @@ if(auth.isSignInWithEmailLink(location.href)){
 function vLogin(){
   if(authState==="loading")return'<div class="login"><p class="note">Loading…</p></div>';
   if(authState==="denied")return pageTitle("Not on the list")+'<div class="login"><p>'+esc(authMsg)+' is not one of the people who can use this planner. Ask Adam to add you, then sign in again.</p><div class="actions" style="justify-content:center"><button class="btn ghost" id="signOut">Sign out</button></div></div>';
-  if(authState==="confirm")return pageTitle("Confirm Your Email")+'<div class="login"><p class="note">You opened the sign-in link on a different device or browser. Type your email to finish signing in.</p><form id="confirmForm"><div class="fld"><label for="lEmail">Email</label><input class="f" id="lEmail" type="email" required autocomplete="email"></div><button class="btn" style="width:100%">Sign in</button></form></div>';
-  if(authState==="sent")return pageTitle("Check Your Email")+'<div class="login"><p>We sent a sign-in link to '+esc(authMsg)+'. Open it on this device to sign in.</p><p class="note">The link works once. If it doesn\'t arrive in a few minutes, check your spam folder.</p><div class="actions" style="justify-content:center"><button class="btn ghost" id="again">Use a different email</button></div></div>';
-  return'<div class="title"><h1 style="margin:0"><img src="https://www.wakingupinboone.com/wp-content/uploads/2026/11/wuib-w-forest-icon.jpg" alt="Waking Up in Boone" width="160" height="160" style="display:block;width:160px;height:160px;margin:0 auto"></h1><div class="rule"></div><p>Planner</p></div>'+'<div class="login"><p class="note">Sign in with your email. You\'ll get a link that signs you in, with no password to remember.</p>'+(authMsg?'<p class="red small">'+esc(authMsg)+'</p>':'')+
-    '<form id="loginForm"><div class="fld"><label for="lEmail">Email</label><input class="f" id="lEmail" type="email" required autocomplete="email" value="'+esc(load(LS_EMAIL)||"")+'"></div><button class="btn" style="width:100%">Send me a sign-in link</button></form></div>';
+  if(authState==="confirm")return pageTitle("Confirm Your Email")+'<div class="login"><p class="note">You opened an old sign-in link on a different device or browser. Type your email to finish signing in.</p><form id="confirmForm"><div class="fld"><label for="lEmail">Email</label><input class="f" id="lEmail" type="email" required autocomplete="email"></div><button class="btn" style="width:100%">Sign in</button></form></div>';
+  if(authState==="verify")return pageTitle("Confirm Your Email")+'<div class="login"><p>We sent a confirmation link to '+esc(authMsg)+'. Open it, then come back here and click Continue.</p><p class="note">If it doesn\'t arrive in a few minutes, check your spam folder.</p><div class="actions" style="justify-content:center"><button class="btn" id="checkVerify">Continue</button><button class="btn ghost" id="resendVerify">Send it again</button><button class="btn ghost" id="signOut">Sign out</button></div></div>';
+  if(authState==="resetSent")return pageTitle("Check Your Email")+'<div class="login"><p>If '+esc(authMsg)+' has an account, we sent it a link to set a new password.</p><p class="note">If it doesn\'t arrive in a few minutes, check your spam folder.</p><div class="actions" style="justify-content:center"><button class="btn ghost" id="toSignIn">Back to sign in</button></div></div>';
+  const err=authMsg?'<p class="red small">'+esc(authMsg)+'</p>':'';
+  const emailFld='<div class="fld"><label for="lEmail">Email</label><input class="f" id="lEmail" type="email" required autocomplete="username" value="'+esc(load(LS_EMAIL)||"")+'"></div>';
+  if(authState==="reset")return LOGO+'<div class="login"><p class="note">Enter your email and we\'ll send you a link to set a new password.</p>'+err+'<form id="resetForm">'+emailFld+'<button class="btn" style="width:100%">Send the link</button><div class="linkrow"><a href="#" id="toSignIn">Back to sign in</a></div></form></div>';
+  if(authState==="create")return LOGO+'<div class="login"><p class="note">Use the email Adam added to the planner, and choose a password of at least 8 characters.</p>'+err+'<form id="createForm">'+emailFld+'<div class="fld"><label for="lPass">Password</label><input class="f" id="lPass" type="password" required minlength="8" autocomplete="new-password"></div><button class="btn" style="width:100%">Create account</button><div class="linkrow"><a href="#" id="toSignIn">I already have an account</a></div></form></div>';
+  return LOGO+'<div class="login">'+err+'<form id="loginForm">'+emailFld+'<div class="fld"><label for="lPass">Password</label><input class="f" id="lPass" type="password" required autocomplete="current-password"></div><button class="btn" style="width:100%">Sign in</button><div class="linkrow"><a href="#" id="toReset">Forgot your password?</a><a href="#" id="toCreate">First time here?</a></div></form></div>';
 }
+const LOGO='<div class="title"><h1 style="margin:0"><img src="https://www.wakingupinboone.com/wp-content/uploads/2026/11/wuib-w-forest-icon.jpg" alt="Waking Up in Boone" width="160" height="160" style="display:block;width:160px;height:160px;margin:0 auto"></h1><div class="rule"></div><p>Planner</p></div>';
+const AUTH_ERR={"auth/invalid-credential":"That email and password don't match.","auth/wrong-password":"That email and password don't match.","auth/user-not-found":"That email and password don't match.","auth/invalid-login-credentials":"That email and password don't match.","auth/too-many-requests":"Too many tries. Wait a few minutes, or reset your password.","auth/email-already-in-use":"That email already has an account. Sign in, or use Forgot your password.","auth/weak-password":"Choose a password of at least 8 characters.","auth/invalid-email":"That email address isn't valid.","auth/operation-not-allowed":"Password sign-in isn't turned on yet."};
+const authErr=x=>AUTH_ERR[x.code]||("Something went wrong: "+(x.message||x.code));
 document.addEventListener("submit",async e=>{
-  if(e.target.id==="loginForm"){e.preventDefault();const email=$("#lEmail").value.trim().toLowerCase();
-    try{await auth.sendSignInLinkToEmail(email,{url:location.origin+location.pathname,handleCodeInApp:true});store(LS_EMAIL,email);authState="sent";authMsg=email}catch(x){authMsg="Could not send the link: "+(x.message||x.code)}
+  if(e.target.id==="loginForm"){e.preventDefault();const email=$("#lEmail").value.trim().toLowerCase();store(LS_EMAIL,email);
+    try{authMsg="";await auth.signInWithEmailAndPassword(email,$("#lPass").value)}catch(x){authMsg=authErr(x);render()}}
+  if(e.target.id==="createForm"){e.preventDefault();const email=$("#lEmail").value.trim().toLowerCase();store(LS_EMAIL,email);
+    try{authMsg="";const c=await auth.createUserWithEmailAndPassword(email,$("#lPass").value);await c.user.sendEmailVerification({url:location.origin+location.pathname})}catch(x){authMsg=authErr(x);render()}}
+  if(e.target.id==="resetForm"){e.preventDefault();const email=$("#lEmail").value.trim().toLowerCase();store(LS_EMAIL,email);
+    try{await auth.sendPasswordResetEmail(email,{url:location.origin+location.pathname});authState="resetSent";authMsg=email}catch(x){authMsg=authErr(x)}
     render()}
   if(e.target.id==="confirmForm"){e.preventDefault();const email=$("#lEmail").value.trim().toLowerCase();
     try{await auth.signInWithEmailLink(email,location.href);history.replaceState(null,"",location.pathname)}catch(x){authState="out";authMsg="That link did not work. Ask for a new one below.";history.replaceState(null,"",location.pathname);render()}}
@@ -634,7 +649,7 @@ function contribForm(c,after){
 /* ---------- events ---------- */
 let typing=null;
 document.addEventListener("click",e=>{
-  const t=e.target.closest("button,a");if(!t)return;if(authState!=="in"&&!["signOut","again"].includes(t.id))return;
+  const t=e.target.closest("button,a");if(!t)return;if(authState!=="in"&&!["signOut","again","toSignIn","toReset","toCreate","checkVerify","resendVerify"].includes(t.id))return;
   const d=t.dataset,r=route();
   if(d.cycle){const i=S.items.find(x=>x.id===d.cycle);i.status=ITEM_STATUS[(ITEM_STATUS.indexOf(i.status)+1)%4];changed();render();return}
   if(d.item){itemForm(S.items.find(x=>x.id===d.item));return}
@@ -662,7 +677,11 @@ document.addEventListener("click",e=>{
     if(t.id==="delPiece"){if(t.dataset.sure){S.pieces=S.pieces.filter(x=>x!==p);S.items.forEach(i=>{if(i.pieceId===p.id){i.title=i.title||p.title;i.pieceId=""}});changed();location.hash="#pieces"}else{t.dataset.sure=1;t.textContent="Yes, delete this piece"}return}
   }
   if(t.id==="signOut"){auth.signOut();return}
-  if(t.id==="again"){authState="out";authMsg="";render();return}
+  if(t.id==="again"||t.id==="toSignIn"){e.preventDefault();authState="out";authMsg="";render();return}
+  if(t.id==="toReset"){e.preventDefault();authState="reset";authMsg="";render();return}
+  if(t.id==="toCreate"){e.preventDefault();authState="create";authMsg="";render();return}
+  if(t.id==="checkVerify"){const u=auth.currentUser;if(!u)return;u.reload().then(()=>u.getIdToken(true)).then(()=>{if(auth.currentUser.emailVerified)enter(auth.currentUser);else toast("Not confirmed yet. Open the link in the email first.")});return}
+  if(t.id==="resendVerify"){const u=auth.currentUser;if(u)u.sendEmailVerification({url:location.origin+location.pathname}).then(()=>toast("Sent")).catch(x=>toast(authErr(x)));return}
   if(d.rmmember){if(t.dataset.sure){db.collection("members").doc(d.rmmember).delete().then(()=>toast("Removed")).catch(x=>toast("Could not remove: "+x.code))}else{t.dataset.sure=1;t.textContent="Yes, remove"}return}
   if(t.id==="exportBtn"){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(S,null,1)],{type:"application/json"}));a.download="wuib-planner-"+today()+".json";a.click();return}
 });
